@@ -31,7 +31,6 @@ MUTED = "#b8a993"
 CARD_BG = "#f4ead5"
 CARD_FG = "#2b211b"
 HIGHLIGHT = "#e0a526"
-DECK_COLORS = {"gray": "#8a8f94", "red": "#b5483b"}
 
 BAT_IMAGE = Path(__file__).with_name("bonk-bat.png")
 BAT_ANGLE = 30    # degrees the bat tilts up from horizontal on the opening screen
@@ -49,7 +48,7 @@ def load_bat() -> Image.Image | None:
 GREEN, BLUE, RED, GRAY, BROWN = "#3f8f4f", "#2f6fb0", "#c0392b", "#7f8c8d", "#6b5544"
 
 RESULT_LABELS = {
-    "easy": "+1  Easy word",
+    "easy": "+1  Easy",
     "combo": "+3  Combo",
     "bonk": "−1  Bonk",
     "pass": "0  Pass",
@@ -353,17 +352,17 @@ class App:
             "space": self.toggle_pause,
         })
 
+        # The clock, with this turn's points and cards just to its right
         top = tk.Frame(self.body, bg=BG)
-        top.pack(fill="x")
-        label(top, f"{self.game.current_team}'s turn", 26, HIGHLIGHT, weight="bold").pack(side="left")
-        self.timer_label = label(top, "", 54, weight="bold")
-        self.timer_label.pack(side="right")
+        top.pack()
+        self.timer_label = label(top, "", 110, weight="bold")
+        self.timer_label.pack(side="left")
+        self.tally_label = label(top, "", 30, FG, justify="left")
+        self.tally_label.pack(side="left", padx=(px(50), 0))
 
         # The card
         self.card_frame = tk.Frame(self.body, bg=CARD_BG)
         self.card_frame.pack(fill="both", expand=True, pady=px(16))
-        self.deck_stripe = tk.Label(self.card_frame, font=font(12, "bold"), fg="white", pady=px(4))
-        self.deck_stripe.pack(fill="x")
         label(self.card_frame, "1 POINT", 16, "#7a6a55", CARD_BG, "bold").pack(pady=(px(24), 0))
         self.one_label = label(self.card_frame, "", 56, CARD_FG, CARD_BG, "bold")
         self.one_label.pack()
@@ -380,10 +379,10 @@ class App:
         buttons = tk.Frame(self.body, bg=BG)
         buttons.pack(fill="x")
         for col, (text, color, result) in enumerate([
-            ("+1  Easy word\n(1)", GREEN, "easy"),
-            ("+3  Combo\n(3)", BLUE, "combo"),
-            ("−1  Bonk!\n(B)", RED, "bonk"),
-            ("Pass\n(P)", GRAY, "pass"),
+            ("+1  Easy\n←  /  1", GREEN, "easy"),
+            ("+3  Combo\n→  /  3", BLUE, "combo"),
+            ("−1  Bonk!\n↓  /  B", RED, "bonk"),
+            ("Pass\n↑  /  P", GRAY, "pass"),
         ]):
             buttons.columnconfigure(col, weight=1, uniform="b")
             button(buttons, text, color, lambda r=result: self.score(r), size=22, pady=px(16)).grid(
@@ -392,8 +391,6 @@ class App:
 
         bottom = tk.Frame(self.body, bg=BG)
         bottom.pack(fill="x", pady=(px(14), 0))
-        self.tally_label = label(bottom, "", 16, MUTED)
-        self.tally_label.pack(side="left")
         self.pause_button = button(bottom, "Pause (Space)", BROWN, self.toggle_pause, size=13, padx=px(14), pady=px(6))
         self.pause_button.pack(side="right")
 
@@ -412,10 +409,6 @@ class App:
 
     def show_card(self):
         card = self.card
-        self.deck_stripe.configure(
-            text=f"{card.deck}  ·  {card.color}".upper() if card.color else card.deck.upper(),
-            bg=DECK_COLORS.get(card.color, GRAY),
-        )
         self.one_label.configure(text=card.one_point)
         self.three_label.configure(text=card.three_point)
 
@@ -430,7 +423,7 @@ class App:
 
     def update_tally(self):
         points = sum(POINTS[r] for r in self.turn_results())
-        self.tally_label.configure(text=f"This turn: {points:+d} points from {len(self.turn_plays)} cards")
+        self.tally_label.configure(text=f"Points: {points}\nCards: {len(self.turn_plays)}")
 
     def turn_results(self):
         return [r["result"] for r in self.game.plays(self.game.turn_no)]

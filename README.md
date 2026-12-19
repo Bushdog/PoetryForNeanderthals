@@ -8,6 +8,12 @@ A desktop app that deals cards, runs the timer and keeps score.
 uv run main.py
 ```
 
+For a much louder, harsher end-of-turn alarm:
+
+```powershell
+uv run main.py --harsh
+```
+
 The first time you run it, the app downloads the card list (1,399 cards from
 [klrmngr/poetry-for-neanderthals](https://github.com/klrmngr/poetry-for-neanderthals))
 into `cards.db`. After that it never goes online.
@@ -38,30 +44,20 @@ Each card's result is saved with how many seconds it was on screen (pauses don't
 so after enough games you can find the hard cards and the time sinks. If the card on screen at the
 buzzer is left as a Pass, it's saved behind the scenes as `out_of_time` instead of `pass`.
 
-## Updating the cards
-
-If the GitHub repo gets new cards:
-
-```powershell
-uv run update_cards.py
-```
-
-This only adds new cards; game history is kept.
-
 ## Files
 
 ```
 main.py                 starts the game
-update_cards.py         picks up new cards from GitHub
 cards.db                the cards and every game played (made on first run)
 assets/
   alarm.wav             the end-of-turn alarm (swap in any .wav you like)
+  alarm-harsh.wav       the extra-loud alarm, for --harsh
   bonk-bat.png          the bat on the opening screen
 neanderthals/
   game.py               teams, turns, dealing cards and scoring
   database.py           the SQLite tables
   sound.py              plays the alarm
-  card_download.py      fetches the card list from GitHub
+  card_download.py      fetches the card list from GitHub on first run
   paths.py              where every file above lives
   gui/
     app.py              the window; switches between screens

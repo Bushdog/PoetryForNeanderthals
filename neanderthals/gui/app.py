@@ -16,12 +16,12 @@ from neanderthals.sound import Alarm
 
 
 class App:
-    def __init__(self, root: tk.Tk, conn: sqlite3.Connection):
+    def __init__(self, root: tk.Tk, conn: sqlite3.Connection, alarm: Alarm):
         self.root = root
         self.conn = conn
         self.game: Game | None = None
         self.screen: Screen | None = None
-        self.alarm = Alarm()
+        self.alarm = alarm
 
         self.set_up_window()
         self.scorebar = ScoreBar(root)

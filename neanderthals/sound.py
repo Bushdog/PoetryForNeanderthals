@@ -1,23 +1,22 @@
 import io
 import threading
 import wave
+from pathlib import Path
 
 try:
     import winsound
 except ImportError:
     winsound = None
 
-from neanderthals.paths import ALARM_SOUND
-
-FALLBACK_BEEPS = [(880, 220), (880, 220), (660, 220)]  # (pitch in Hz, length in ms), used if alarm.wav is missing
+FALLBACK_BEEPS = [(880, 220), (880, 220), (660, 220)]  # (pitch in Hz, length in ms), used if the sound file is missing
 
 
 class Alarm:
     """The end-of-turn alarm. The sound is read into memory up front so it starts instantly."""
 
-    def __init__(self):
+    def __init__(self, sound_file: Path):
         try:
-            self.sound = ALARM_SOUND.read_bytes()
+            self.sound = sound_file.read_bytes()
             with wave.open(io.BytesIO(self.sound)) as wav:
                 self.seconds = wav.getnframes() / wav.getframerate()
         except (OSError, wave.Error, EOFError):

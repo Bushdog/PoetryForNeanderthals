@@ -37,7 +37,7 @@ class FinalScreen(Screen):
             scroll.inner.columnconfigure(column_no, weight=1, uniform="teams")
             column = tk.Frame(scroll.inner, bg=BG)
             column.grid(row=0, column=column_no, sticky="new", padx=px(20))
-            label(column, f"{team}  ({scores[team]})", 34, HIGHLIGHT, weight="bold").pack(anchor="w", pady=(0, px(10)))
+            label(column, f"{team}", 34, HIGHLIGHT, weight="bold").pack(anchor="w", pady=(0, px(10)))
 
             team_plays = [play for play in plays if play["team"] == team]
             if not team_plays:

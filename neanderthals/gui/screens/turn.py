@@ -27,7 +27,7 @@ SCORE_BUTTONS = [
 TICK_MS = 50
 FLASH_MS = 160
 LOW_TIME_SECONDS = 10
-ALARM_HEAD_START = 0.25  # seconds before zero, so the alarm lands right at 0:00
+ALARM_HEAD_START = 0.35  # seconds before zero, so the alarm lands right at 0:00
 AFTER_ALARM_MS = 100
 
 

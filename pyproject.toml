@@ -1,0 +1,7 @@
+[project]
+name = "poetryforneanderthals"
+version = "0.1.0"
+description = "Family scorekeeper and card dealer for Poetry for Neanderthals"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []

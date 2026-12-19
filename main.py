@@ -1,0 +1,527 @@
+"""Poetry for Neanderthals: a desktop scorekeeper and card dealer for family game night.
+
+    uv run main.py
+
+The clue giver ("poet") sits at the screen; the guessers can't see it.
+Keys during a turn: 1 = easy word (+1), 3 = combo (+3), B = bonk (-1),
+P = pass (0), Space = pause. F11 toggles full screen.
+"""
+
+import math
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import messagebox
+
+import game_db
+from game_db import POINTS, Card, Game
+
+# --- look and feel ------------------------------------------------------------
+
+FONT = "Segoe UI"
+BG = "#3b2f2a"          # cave-stone brown
+BAR_BG = "#2a211d"
+FG = "#f4ead5"
+MUTED = "#b8a993"
+CARD_BG = "#f4ead5"
+CARD_FG = "#2b211b"
+HIGHLIGHT = "#e0a526"
+DECK_COLORS = {"gray": "#8a8f94", "red": "#b5483b"}
+
+GREEN, BLUE, RED, GRAY, BROWN = "#3f8f4f", "#2f6fb0", "#c0392b", "#7f8c8d", "#6b5544"
+
+RESULT_LABELS = {
+    "easy": "+1  Easy word",
+    "combo": "+3  Combo",
+    "bonk": "−1  Bonk",
+    "pass": "0  Pass",
+}
+NOT_PLAYED = "Not played (time ran out)"
+
+
+SCALE = 1.0  # screen pixels per 1/96 inch; set in main() for high-DPI screens
+
+
+def px(n: float) -> int:
+    """Pixel distances scale with the screen, the way point-size fonts already do."""
+    return round(n * SCALE)
+
+
+def font(size: int, weight: str = "normal"):
+    return (FONT, size, weight)
+
+
+def button(parent, text, color, command, size=20, padx=None, pady=None):
+    return tk.Button(
+        parent, text=text, command=command, bg=color, fg="white",
+        activebackground=color, activeforeground="white", font=font(size, "bold"),
+        relief="flat", bd=0, padx=px(24) if padx is None else padx, pady=px(12) if pady is None else pady, cursor="hand2", takefocus=0,
+    )
+
+
+def label(parent, text="", size=18, fg=FG, bg=BG, weight="normal", **kw):
+    return tk.Label(parent, text=text, font=font(size, weight), fg=fg, bg=bg, **kw)
+
+
+def buzzer():
+    """Three beeps when time runs out (in the background so the window doesn't freeze)."""
+    def beep():
+        try:
+            import winsound
+            for freq in (880, 880, 660):
+                winsound.Beep(freq, 220)
+        except Exception:
+            print("\a", end="", flush=True)
+    threading.Thread(target=beep, daemon=True).start()
+
+
+class ScrollFrame(tk.Frame):
+    """A frame whose contents (self.inner) scroll with the mouse wheel."""
+
+    def __init__(self, parent, bg=BG):
+        super().__init__(parent, bg=bg)
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0)
+        bar = tk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = tk.Frame(self.canvas, bg=bg)
+        window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(window, width=e.width))
+        self.canvas.configure(yscrollcommand=bar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        self.bind("<Enter>", lambda e: self.bind_all("<MouseWheel>", self._wheel))
+        self.bind("<Leave>", lambda e: self.unbind_all("<MouseWheel>"))
+        self.bind("<Destroy>", lambda e: self.unbind_all("<MouseWheel>"))
+
+    def _wheel(self, event):
+        try:
+            self.canvas.yview_scroll(int(-event.delta / 120), "units")
+        except tk.TclError:
+            pass
+
+
+# --- the app --------------------------------------------------------------------
+
+class App:
+    def __init__(self, root: tk.Tk, conn):
+        self.root = root
+        self.conn = conn
+        self.game: Game | None = None
+        self.keymap: dict[str, callable] = {}
+        self.timer_job = None
+
+        root.title("Poetry for Neanderthals")
+        root.configure(bg=BG)
+        root.minsize(px(900), px(650))
+        try:
+            root.state("zoomed")
+        except tk.TclError:
+            root.geometry(f"{px(1200)}x{px(800)}")
+        root.bind("<F11>", lambda e: root.attributes("-fullscreen", not root.attributes("-fullscreen")))
+        root.bind("<Key>", self.on_key)
+
+        self.scorebar = tk.Frame(root, bg=BAR_BG)
+        self.body = tk.Frame(root, bg=BG)
+        self.scorebar.pack(fill="x")
+        self.body.pack(fill="both", expand=True, padx=px(30), pady=px(20))
+
+        self.show_setup()
+
+    # --- plumbing ---------------------------------------------------------------
+
+    def on_key(self, event):
+        if isinstance(event.widget, (tk.Entry, tk.Spinbox)):
+            return
+        action = self.keymap.get(event.keysym.lower()) or self.keymap.get(event.char.lower())
+        if action:
+            action()
+
+    def clear(self, keys: dict | None = None):
+        if self.timer_job:
+            self.root.after_cancel(self.timer_job)
+            self.timer_job = None
+        for widget in self.body.winfo_children():
+            widget.destroy()
+        self.keymap = keys or {}
+        self.refresh_scores()
+
+    def refresh_scores(self, highlight=True):
+        for widget in self.scorebar.winfo_children():
+            widget.destroy()
+        if not self.game:
+            return
+        scores = self.game.scores()
+        for team in self.game.teams:
+            on = highlight and team == self.game.current_team
+            tk.Label(
+                self.scorebar, text=f"{team}   {scores[team]}", font=font(20, "bold" if on else "normal"),
+                bg=HIGHLIGHT if on else BAR_BG, fg=CARD_FG if on else FG, padx=px(20), pady=px(8),
+            ).pack(side="left")
+        label(self.scorebar, f"Turn {self.game.turn_no + 1}", 14, MUTED, BAR_BG).pack(side="right", padx=px(16))
+
+    def confirm_end_game(self):
+        if messagebox.askyesno("End game", "End the game now and see the final scores?"):
+            self.game.finish()
+            self.show_final()
+
+    # --- setup ------------------------------------------------------------------
+
+    def show_setup(self):
+        self.game = None
+        self.clear()
+        teams, seconds = game_db.last_settings(self.conn)
+        self.team_vars = [tk.StringVar(value=name) for name in teams]
+        self.seconds_var = tk.StringVar(value=str(seconds))
+
+        wrap = tk.Frame(self.body, bg=BG)
+        wrap.place(relx=0.5, rely=0.45, anchor="center")
+
+        label(wrap, "Poetry for Neanderthals", 40, weight="bold").pack()
+        label(
+            wrap, f"{game_db.card_count(self.conn)} cards  ·  easy word +1  ·  combo +3  ·  bonk −1  ·  pass 0",
+            14, MUTED,
+        ).pack(pady=(0, px(28)))
+
+        label(wrap, "Teams", 18, weight="bold").pack(anchor="w")
+        self.team_rows = tk.Frame(wrap, bg=BG)
+        self.team_rows.pack(fill="x")
+        self.render_team_rows()
+        button(wrap, "+ Add team", BROWN, self.add_team, size=13, padx=px(12), pady=px(4)).pack(anchor="w", pady=(px(6), px(20)))
+
+        row = tk.Frame(wrap, bg=BG)
+        row.pack(anchor="w", pady=(0, px(28)))
+        label(row, "Seconds per turn", 18, weight="bold").pack(side="left")
+        tk.Spinbox(
+            row, from_=5, to=600, increment=5, textvariable=self.seconds_var,
+            width=5, font=font(18), justify="center",
+        ).pack(side="left", padx=px(12))
+
+        button(wrap, "Start game", GREEN, self.start_game, size=24).pack(fill="x")
+
+        unfinished = Game.unfinished(self.conn)
+        if unfinished:
+            scores = unfinished.scores()
+            summary = "  vs  ".join(f"{t} {scores[t]}" for t in unfinished.teams)
+            button(
+                wrap, f"Resume last game:  {summary}", BLUE,
+                lambda: self.resume(unfinished), size=14, pady=px(8),
+            ).pack(fill="x", pady=(px(10), 0))
+
+    def render_team_rows(self):
+        for widget in self.team_rows.winfo_children():
+            widget.destroy()
+        for i, var in enumerate(self.team_vars):
+            row = tk.Frame(self.team_rows, bg=BG)
+            row.pack(fill="x", pady=px(3))
+            tk.Entry(row, textvariable=var, font=font(18), width=22).pack(side="left")
+            if len(self.team_vars) > 2:
+                button(row, "✕", GRAY, lambda i=i: self.remove_team(i), size=12, padx=px(10), pady=px(2)).pack(
+                    side="left", padx=px(8)
+                )
+
+    def add_team(self):
+        self.team_vars.append(tk.StringVar(value=f"Team {len(self.team_vars) + 1}"))
+        self.render_team_rows()
+
+    def remove_team(self, index):
+        del self.team_vars[index]
+        self.render_team_rows()
+
+    def start_game(self):
+        teams = [v.get().strip() for v in self.team_vars]
+        if any(not t for t in teams):
+            return messagebox.showwarning("Teams", "Every team needs a name.")
+        if len({t.lower() for t in teams}) != len(teams):
+            return messagebox.showwarning("Teams", "Two teams have the same name.")
+        try:
+            seconds = int(self.seconds_var.get())
+            if not 5 <= seconds <= 600:
+                raise ValueError
+        except ValueError:
+            return messagebox.showwarning("Turn length", "Seconds per turn should be a number from 5 to 600.")
+        self.game = Game.new(self.conn, teams, seconds)
+        self.show_ready()
+
+    def resume(self, game: Game):
+        self.game = game
+        self.show_ready()
+
+    # --- between turns ------------------------------------------------------------
+
+    def show_ready(self):
+        self.clear({"space": self.start_turn, "return": self.start_turn})
+        wrap = tk.Frame(self.body, bg=BG)
+        wrap.place(relx=0.5, rely=0.45, anchor="center")
+
+        label(wrap, "Up next", 22, MUTED).pack()
+        label(wrap, self.game.current_team, 64, HIGHLIGHT, weight="bold").pack(pady=(0, px(16)))
+        label(
+            wrap,
+            "Poet: sit at the screen.  Guessers: no peeking!\n"
+            "Keys:  1 = easy word   3 = combo   B = bonk   P = pass   Space = pause",
+            16, MUTED, justify="center",
+        ).pack(pady=(0, px(30)))
+        button(wrap, f"Start {self.game.turn_seconds}-second turn   (Space)", GREEN, self.start_turn, size=26).pack()
+        button(wrap, "End game", BROWN, self.confirm_end_game, size=13, padx=px(14), pady=px(6)).pack(pady=(px(30), 0))
+
+    # --- the turn ------------------------------------------------------------------
+
+    def start_turn(self):
+        self.turn_plays: list[list] = []   # [play_id, card] for each card scored this turn
+        self.card: Card | None = None
+        self.remaining = float(self.game.turn_seconds)
+        self.paused = False
+        self.last_tick = time.monotonic()
+
+        self.clear({
+            "1": lambda: self.score("easy"),
+            "3": lambda: self.score("combo"),
+            "b": lambda: self.score("bonk"),
+            "p": lambda: self.score("pass"),
+            "space": self.toggle_pause,
+        })
+
+        top = tk.Frame(self.body, bg=BG)
+        top.pack(fill="x")
+        label(top, f"{self.game.current_team}'s turn", 26, HIGHLIGHT, weight="bold").pack(side="left")
+        self.timer_label = label(top, "", 54, weight="bold")
+        self.timer_label.pack(side="right")
+
+        # The card
+        self.card_frame = tk.Frame(self.body, bg=CARD_BG)
+        self.card_frame.pack(fill="both", expand=True, pady=px(16))
+        self.deck_stripe = tk.Label(self.card_frame, font=font(12, "bold"), fg="white", pady=px(4))
+        self.deck_stripe.pack(fill="x")
+        label(self.card_frame, "1 POINT", 16, "#7a6a55", CARD_BG, "bold").pack(pady=(px(24), 0))
+        self.one_label = label(self.card_frame, "", 56, CARD_FG, CARD_BG, "bold")
+        self.one_label.pack()
+        tk.Frame(self.card_frame, bg="#d8c9a8", height=px(3)).pack(fill="x", padx=px(80), pady=px(18))
+        label(self.card_frame, "3 POINTS", 16, "#7a6a55", CARD_BG, "bold").pack()
+        self.three_label = label(self.card_frame, "", 56, CARD_FG, CARD_BG, "bold")
+        self.three_label.pack(pady=(0, px(24)))
+        self.card_frame.bind(
+            "<Configure>",
+            lambda e: [w.configure(wraplength=max(px(200), e.width - px(60))) for w in (self.one_label, self.three_label)],
+        )
+
+        # Scoring buttons
+        buttons = tk.Frame(self.body, bg=BG)
+        buttons.pack(fill="x")
+        for col, (text, color, result) in enumerate([
+            ("+1  Easy word\n(1)", GREEN, "easy"),
+            ("+3  Combo\n(3)", BLUE, "combo"),
+            ("−1  Bonk!\n(B)", RED, "bonk"),
+            ("Pass\n(P)", GRAY, "pass"),
+        ]):
+            buttons.columnconfigure(col, weight=1, uniform="b")
+            button(buttons, text, color, lambda r=result: self.score(r), size=22, pady=px(16)).grid(
+                row=0, column=col, sticky="nsew", padx=px(6)
+            )
+
+        bottom = tk.Frame(self.body, bg=BG)
+        bottom.pack(fill="x", pady=(px(14), 0))
+        self.tally_label = label(bottom, "", 16, MUTED)
+        self.tally_label.pack(side="left")
+        self.pause_button = button(bottom, "Pause (Space)", BROWN, self.toggle_pause, size=13, padx=px(14), pady=px(6))
+        self.pause_button.pack(side="right")
+
+        self.update_tally()
+        self.next_card()
+        self.tick()
+
+    def next_card(self):
+        self.card = self.game.draw_card()
+        if self.card is None:
+            messagebox.showinfo("Out of cards", "Every card has been played this game!")
+            self.time_up(sound=False)
+            return
+        self.show_card()
+
+    def show_card(self):
+        card = self.card
+        self.deck_stripe.configure(
+            text=f"{card.deck}  ·  {card.color}".upper() if card.color else card.deck.upper(),
+            bg=DECK_COLORS.get(card.color, GRAY),
+        )
+        self.one_label.configure(text=card.one_point)
+        self.three_label.configure(text=card.three_point)
+
+    def score(self, result: str):
+        if self.paused or self.card is None:
+            return
+        play_id = self.game.record(self.card, result)
+        self.turn_plays.append([play_id, self.card])
+        self.refresh_scores()
+        self.update_tally()
+        self.next_card()
+
+    def update_tally(self):
+        points = sum(POINTS[r] for r in self.turn_results())
+        self.tally_label.configure(text=f"This turn: {points:+d} points from {len(self.turn_plays)} cards")
+
+    def turn_results(self):
+        return [r["result"] for r in self.game.plays(self.game.turn_no)]
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        self.last_tick = time.monotonic()
+        if self.paused:
+            self.one_label.configure(text="Paused")
+            self.three_label.configure(text="Press Space to keep going")
+            self.pause_button.configure(text="Resume (Space)", bg=GREEN, activebackground=GREEN)
+        else:
+            self.show_card()
+            self.pause_button.configure(text="Pause (Space)", bg=BROWN, activebackground=BROWN)
+
+    def tick(self):
+        now = time.monotonic()
+        if not self.paused:
+            self.remaining -= now - self.last_tick
+        self.last_tick = now
+        if self.remaining <= 0:
+            self.time_up()
+            return
+        secs = math.ceil(self.remaining)
+        self.timer_label.configure(
+            text=f"{secs // 60}:{secs % 60:02d}",
+            fg=RED if secs <= 10 and not self.paused else (MUTED if self.paused else FG),
+        )
+        self.timer_job = self.root.after(100, self.tick)
+
+    def time_up(self, sound=True):
+        if sound:
+            buzzer()
+        finished_turn = self.game.turn_no
+        leftover = self.card   # the card on screen when time ran out
+        self.card = None
+        self.game.end_turn()
+        self.show_summary(finished_turn, leftover)
+
+    # --- turn summary (fix mistakes here) ------------------------------------------
+
+    def show_summary(self, turn_no: int, leftover: Card | None):
+        self.clear({"space": self.show_ready, "return": self.show_ready})
+        team = self.game.team_for_turn(turn_no)
+
+        label(self.body, "Time's up!", 22, MUTED).pack()
+        header = label(self.body, "", 40, HIGHLIGHT, weight="bold")
+        header.pack()
+        label(self.body, "Pressed the wrong button? Fix it below.", 14, MUTED).pack(pady=(0, px(12)))
+
+        controls = tk.Frame(self.body, bg=BG)
+        controls.pack(side="bottom", fill="x", pady=(px(16), 0))
+        button(controls, f"Next: {self.game.current_team}   (Space)", GREEN, self.show_ready, size=22).pack(
+            side="left", expand=True, fill="x", padx=(0, px(10))
+        )
+        button(controls, "End game", BROWN, self.confirm_end_game, size=16).pack(side="right")
+
+        scroll = ScrollFrame(self.body)
+        scroll.pack(fill="both", expand=True)
+        table = scroll.inner
+        table.columnconfigure(0, weight=1)
+        table.columnconfigure(1, weight=2)
+
+        def update_header():
+            points = sum(POINTS[r["result"]] for r in self.game.plays(turn_no))
+            header.configure(text=f"{team} scored {points:+d} this turn")
+            self.refresh_scores()
+
+        rows = [(play["id"], play["one_point"], play["three_point"], play["result"], None)
+                for play in self.game.plays(turn_no)]
+        if leftover:
+            rows.append((None, leftover.one_point, leftover.three_point, None, leftover))
+        if not rows:
+            label(table, "No cards this turn.", 18, MUTED).grid(row=0, column=0, sticky="w")
+
+        for i, (play_id, one, three, result, card) in enumerate(rows):
+            label(table, one, 20, weight="bold").grid(row=i, column=0, sticky="w", pady=px(4))
+            label(table, three, 20).grid(row=i, column=1, sticky="w", pady=px(4))
+            options = list(RESULT_LABELS.values()) + ([NOT_PLAYED] if card else [])
+            var = tk.StringVar(value=RESULT_LABELS[result] if result else NOT_PLAYED)
+            state = {"play_id": play_id}
+
+            def changed(choice, state=state, card=card):
+                new = next((k for k, v in RESULT_LABELS.items() if v == choice), None)
+                if new is None:                       # back to "not played"
+                    if state["play_id"]:
+                        self.game.delete(state["play_id"])
+                        state["play_id"] = None
+                elif state["play_id"]:
+                    self.game.change(state["play_id"], new)
+                else:                                 # scoring the card time ran out on
+                    state["play_id"] = self.game.record(card, new, turn_no=turn_no)
+                update_header()
+
+            menu = tk.OptionMenu(table, var, *options, command=changed)
+            menu.configure(font=font(16), width=24, takefocus=0, bg=CARD_BG, highlightthickness=0)
+            menu["menu"].configure(font=font(16))
+            menu.grid(row=i, column=2, sticky="e", padx=(px(10), px(20)), pady=px(4))
+
+        update_header()
+
+    # --- final scores ------------------------------------------------------------------
+
+    def show_final(self):
+        self.clear()
+        self.refresh_scores(highlight=False)
+        scores = self.game.scores()
+        best = max(scores.values())
+        winners = [t for t, s in scores.items() if s == best]
+        title = f"{winners[0]} wins!" if len(winners) == 1 else "It's a tie: " + " & ".join(winners) + "!"
+
+        label(self.body, title, 48, HIGHLIGHT, weight="bold").pack()
+        label(self.body, "   ·   ".join(f"{t}: {s}" for t, s in scores.items()), 22).pack(pady=(0, px(16)))
+
+        controls = tk.Frame(self.body, bg=BG)
+        controls.pack(side="bottom", fill="x", pady=(px(16), 0))
+        button(controls, "New game", GREEN, self.show_setup, size=22).pack(side="left", expand=True, fill="x")
+        button(controls, "Quit", BROWN, self.root.destroy, size=16).pack(side="right", padx=(px(10), 0))
+
+        # Every card, by team
+        scroll = ScrollFrame(self.body)
+        scroll.pack(fill="both", expand=True)
+        plays = self.game.plays()
+        for col, team in enumerate(self.game.teams):
+            scroll.inner.columnconfigure(col, weight=1, uniform="t")
+            column = tk.Frame(scroll.inner, bg=BG)
+            column.grid(row=0, column=col, sticky="nw", padx=px(10))
+            label(column, f"{team}  ({scores[team]})", 20, HIGHLIGHT, weight="bold").pack(anchor="w", pady=(0, px(6)))
+            mine = [p for p in plays if p["team"] == team]
+            if not mine:
+                label(column, "No cards", 14, MUTED).pack(anchor="w")
+            for p in mine:
+                pts = POINTS[p["result"]]
+                word = p["three_point"] if p["result"] == "combo" else p["one_point"]
+                note = {"bonk": "  (bonk)", "pass": "  (pass)"}.get(p["result"], "")
+                color = {1: FG, 3: "#8fc3f0", -1: "#f08c80", 0: MUTED}[pts]
+                label(column, f"{pts:+d}   {word}{note}", 14, color).pack(anchor="w")
+
+
+def main():
+    conn = game_db.connect()
+    if game_db.card_count(conn) == 0:
+        # First run only: after this the cards live in cards.db.
+        from import_words import import_words
+        print("First run: downloading the card list (one time only)...")
+        try:
+            import_words(conn)
+        except Exception as exc:
+            print(f"Couldn't download the cards: {exc}\nCheck your internet connection and try again.")
+            sys.exit(1)
+
+    global SCALE
+    try:
+        # Draw sharply on high-DPI screens instead of letting Windows stretch a blurry bitmap.
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    root = tk.Tk()
+    SCALE = root.winfo_fpixels("1i") / 96
+    App(root, conn)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

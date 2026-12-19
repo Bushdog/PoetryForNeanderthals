@@ -47,7 +47,8 @@ def load_bat() -> Image.Image | None:
 
 GREEN, BLUE, RED, GRAY, BROWN = "#3f8f4f", "#2f6fb0", "#c0392b", "#7f8c8d", "#6b5544"
 RESULT_COLORS = {"easy": GREEN, "combo": BLUE, "bonk": RED, "pass": GRAY}
-COUNTDOWN_TICKS = 5   # tick once a second for this many final seconds
+TAG_FG = "#7a6a55"   # the small "1 POINT" / "3 POINTS" labels
+FLASH_MS = 160   # how long the card flashes the pressed button's color
 
 RESULT_LABELS = {
     "easy": "+1  Easy",
@@ -98,17 +99,6 @@ def title(parent, lines: list[str], size: int, line_gap: float = 0.8) -> tk.Canv
     canvas.configure(width=x1, height=y1)
     canvas.font = f   # keep the font alive
     return canvas
-
-
-def countdown_tick():
-    """A short, quiet tick for each of the last seconds of a turn."""
-    def beep():
-        try:
-            import winsound
-            winsound.Beep(1200, 60)
-        except Exception:
-            pass
-    threading.Thread(target=beep, daemon=True).start()
 
 
 def buzzer():
@@ -351,8 +341,8 @@ class App:
         self.card: Card | None = None
         self.remaining = float(self.game.turn_seconds)
         self.paused = False
+        self.flash_job = None
         self.last_tick = time.monotonic()
-        self.ticked_at = None   # last second the countdown tick sounded
 
         self.clear({
             "1": lambda: self.score("easy"),
@@ -377,12 +367,15 @@ class App:
         # The card
         self.card_frame = tk.Frame(self.body, bg=CARD_BG)
         self.card_frame.pack(fill="both", expand=True, pady=px(16))
-        # Easy word on top, combo below; no "1 POINT" / "3 POINTS" labels needed.
+        self.one_tag = label(self.card_frame, "1 POINT", 16, TAG_FG, CARD_BG, "bold")
+        self.one_tag.pack(pady=(px(24), 0))
         self.one_label = label(self.card_frame, "", 56, CARD_FG, CARD_BG, "bold")
-        self.one_label.pack(expand=True)
-        tk.Frame(self.card_frame, bg="#d8c9a8", height=px(3)).pack(fill="x", padx=px(80))
+        self.one_label.pack()
+        tk.Frame(self.card_frame, bg="#d8c9a8", height=px(3)).pack(fill="x", padx=px(80), pady=px(18))
+        self.three_tag = label(self.card_frame, "3 POINTS", 16, TAG_FG, CARD_BG, "bold")
+        self.three_tag.pack()
         self.three_label = label(self.card_frame, "", 56, CARD_FG, CARD_BG, "bold")
-        self.three_label.pack(expand=True)
+        self.three_label.pack(pady=(0, px(24)))
         self.card_frame.bind(
             "<Configure>",
             lambda e: [w.configure(wraplength=max(px(200), e.width - px(60))) for w in (self.one_label, self.three_label)],
@@ -391,17 +384,21 @@ class App:
         # Scoring buttons
         buttons = tk.Frame(self.body, bg=BG)
         buttons.pack(fill="x")
-        for col, (text, result) in enumerate([
-            ("+1  Easy\n←  /  1", "easy"),
-            ("+3  Combo\n→  /  3", "combo"),
-            ("−1  Bonk!\n↓  /  B", "bonk"),
-            ("Pass\n↑  /  P", "pass"),
+        for col, (text, color, result) in enumerate([
+            ("+1  Easy\n←  /  1", GREEN, "easy"),
+            ("+3  Combo\n→  /  3", BLUE, "combo"),
+            ("−1  Bonk!\n↓  /  B", RED, "bonk"),
+            ("Pass\n↑  /  P", GRAY, "pass"),
         ]):
             buttons.columnconfigure(col, weight=1, uniform="b")
-            button(buttons, text, RESULT_COLORS[result], lambda r=result: self.score(r), size=22, pady=px(16)).grid(
+            button(buttons, text, color, lambda r=result: self.score(r), size=22, pady=px(16)).grid(
                 row=0, column=col, sticky="nsew", padx=px(6)
             )
-        # (No Pause button: Space pauses.)
+
+        bottom = tk.Frame(self.body, bg=BG)
+        bottom.pack(fill="x", pady=(px(14), 0))
+        self.pause_button = button(bottom, "Pause (Space)", BROWN, self.toggle_pause, size=13, padx=px(14), pady=px(6))
+        self.pause_button.pack(side="right")
 
         self.update_tally()
         self.next_card()
@@ -431,23 +428,26 @@ class App:
         self.flash(RESULT_COLORS[result])
         self.next_card()
 
-    def flash(self, color: str, ms: int = 160):
+    def flash(self, color: str):
         """Flash the card in the pressed button's color, so the poet knows the press landed."""
-        parts = (self.card_frame, self.one_label, self.three_label)
-        for w in parts:
+        texts = {self.one_tag: TAG_FG, self.three_tag: TAG_FG, self.one_label: CARD_FG, self.three_label: CARD_FG}
+        for w in (self.card_frame, *texts):
             w.configure(bg=color)
-        for w in parts[1:]:
+        for w in texts:
             w.configure(fg="white")
+        if self.flash_job:
+            self.root.after_cancel(self.flash_job)
 
         def restore():
+            self.flash_job = None
             try:
-                for w in parts:
+                for w in (self.card_frame, *texts):
                     w.configure(bg=CARD_BG)
-                for w in parts[1:]:
-                    w.configure(fg=CARD_FG)
+                for w, fg in texts.items():
+                    w.configure(fg=fg)
             except tk.TclError:   # the turn ended during the flash
                 pass
-        self.root.after(ms, restore)
+        self.flash_job = self.root.after(FLASH_MS, restore)
 
     def update_tally(self):
         points = sum(POINTS[r] for r in self.turn_results())
@@ -474,8 +474,10 @@ class App:
         if self.paused:
             self.one_label.configure(text="Paused")
             self.three_label.configure(text="Press Space to keep going")
+            self.pause_button.configure(text="Resume (Space)", bg=GREEN, activebackground=GREEN)
         else:
             self.show_card()
+            self.pause_button.configure(text="Pause (Space)", bg=BROWN, activebackground=BROWN)
 
     def tick(self):
         self.run_clock()
@@ -483,9 +485,6 @@ class App:
             self.time_up()
             return
         secs = math.ceil(self.remaining)
-        if not self.paused and secs <= COUNTDOWN_TICKS and secs != self.ticked_at:
-            self.ticked_at = secs
-            countdown_tick()
         self.timer_label.configure(
             text=f"{secs // 60}:{secs % 60:02d}",
             fg=RED if secs <= 10 and not self.paused else (MUTED if self.paused else FG),

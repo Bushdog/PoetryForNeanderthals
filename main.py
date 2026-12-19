@@ -3,8 +3,8 @@
     uv run main.py
 
 The clue giver ("poet") sits at the screen; the guessers can't see it.
-Keys during a turn: 1 = easy word (+1), 3 = combo (+3), B = bonk (-1),
-P = pass (0), Space = pause. F11 toggles full screen.
+Keys during a turn: 1 or Left = easy word (+1), 3 or Right = combo (+3),
+B or Down = bonk (-1), P or Up = pass (0), Space = pause. F11 toggles full screen.
 """
 
 import math
@@ -188,13 +188,21 @@ class App:
         if not self.game:
             return
         scores = self.game.scores()
-        for team in self.game.teams:
+        teams = self.game.teams
+        # First half of the teams on the left edge, the rest on the right edge, the round in the middle.
+        left = tk.Frame(self.scorebar, bg=BAR_BG)
+        left.pack(side="left")
+        right = tk.Frame(self.scorebar, bg=BAR_BG)
+        right.pack(side="right")
+        half = (len(teams) + 1) // 2
+        for i, team in enumerate(teams):
             on = highlight and team == self.game.current_team
             tk.Label(
-                self.scorebar, text=f"{team}   {scores[team]}", font=font(20, "bold" if on else "normal"),
-                bg=HIGHLIGHT if on else BAR_BG, fg=CARD_FG if on else FG, padx=px(20), pady=px(8),
+                left if i < half else right, text=f"{team}   {scores[team]}", font=font(30, "bold" if on else "normal"),
+                bg=HIGHLIGHT if on else BAR_BG, fg=CARD_FG if on else FG, padx=px(30), pady=px(12),
             ).pack(side="left")
-        label(self.scorebar, f"Turn {self.game.turn_no + 1}", 14, MUTED, BAR_BG).pack(side="right", padx=px(16))
+        round_no = self.game.turn_no // len(teams) + 1
+        label(self.scorebar, f"Round {round_no}", 30, FG, BAR_BG, "bold").place(relx=0.5, rely=0.5, anchor="center")
 
     def confirm_end_game(self):
         if messagebox.askyesno("End game", "End the game now and see the final scores?"):
@@ -301,19 +309,28 @@ class App:
 
     def show_ready(self):
         self.clear({"space": self.start_turn, "return": self.start_turn})
-        wrap = tk.Frame(self.body, bg=BG)
-        wrap.place(relx=0.5, rely=0.45, anchor="center")
+        self.keys_card(self.body).place(relx=0.03, rely=0.5, anchor="w")
 
-        label(wrap, "Up next", 22, MUTED).pack()
-        label(wrap, self.game.current_team, 64, HIGHLIGHT, weight="bold").pack(pady=(0, px(16)))
-        label(
-            wrap,
-            "Poet: sit at the screen.  Guessers: no peeking!\n"
-            "Keys:  1 = easy word   3 = combo   B = bonk   P = pass   Space = pause",
-            16, MUTED, justify="center",
-        ).pack(pady=(0, px(30)))
-        button(wrap, f"Start {self.game.turn_seconds}-second turn   (Space)", GREEN, self.start_turn, size=26).pack()
+        wrap = tk.Frame(self.body, bg=BG)
+        wrap.place(relx=0.66, rely=0.45, anchor="center")
+        label(wrap, self.game.current_team, 80, HIGHLIGHT, weight="bold").pack(pady=(0, px(30)))
+        button(wrap, "Start turn", GREEN, self.start_turn, size=30, padx=px(60), pady=px(18)).pack()
         button(wrap, "End game", BROWN, self.confirm_end_game, size=13, padx=px(14), pady=px(6)).pack(pady=(px(30), 0))
+
+    def keys_card(self, parent) -> tk.Frame:
+        """Which key does what during a turn: EASY!  ← / 1, and so on."""
+        card = tk.Frame(parent, bg=CARD_BG, padx=px(44), pady=px(30))
+        for row, (word, color, arrow, key) in enumerate([
+            ("EASY!", GREEN, "←", "1"),
+            ("COMBO!", BLUE, "→", "3"),
+            ("OOPS!", RED, "↓", "B"),
+            ("PASS!", GRAY, "↑", "P"),
+        ]):
+            label(card, word, 30, color, CARD_BG, "bold").grid(row=row, column=0, sticky="w", padx=(0, px(50)), pady=px(4))
+            label(card, arrow, 32, CARD_FG, CARD_BG, "bold").grid(row=row, column=1)
+            label(card, "/", 44, "#b9a888", CARD_BG).grid(row=row, column=2, padx=px(14))
+            label(card, key, 30, CARD_FG, CARD_BG, "bold").grid(row=row, column=3)
+        return card
 
     # --- the turn ------------------------------------------------------------------
 
@@ -329,6 +346,10 @@ class App:
             "3": lambda: self.score("combo"),
             "b": lambda: self.score("bonk"),
             "p": lambda: self.score("pass"),
+            "left": lambda: self.score("easy"),
+            "right": lambda: self.score("combo"),
+            "down": lambda: self.score("bonk"),
+            "up": lambda: self.score("pass"),
             "space": self.toggle_pause,
         })
 

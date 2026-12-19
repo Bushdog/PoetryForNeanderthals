@@ -31,6 +31,8 @@ MUTED = "#b8a993"
 CARD_BG = "#f4ead5"
 CARD_FG = "#2b211b"
 HIGHLIGHT = "#e0a526"
+ROW_STRIPE = "#463a34"  # every other row on the end-of-turn list
+WORD_BOX = "#3f8f4f"    # solid green behind the word a team got (same green as the Easy button)
 
 BAT_IMAGE = Path(__file__).with_name("bonk-bat.png")
 BAT_ANGLE = 30    # degrees the bat tilts up from horizontal on the opening screen
@@ -46,6 +48,7 @@ def load_bat() -> Image.Image | None:
     return bat.crop(bat.getchannel("A").getbbox())
 
 GREEN, BLUE, RED, GRAY, BROWN = "#3f8f4f", "#2f6fb0", "#c0392b", "#7f8c8d", "#6b5544"
+BONK_RED = "#f0604f"    # brighter red that reads on the dark background
 
 RESULT_LABELS = {
     "easy": "+1  Easy",
@@ -144,6 +147,7 @@ class App:
         self.game: Game | None = None
         self.keymap: dict[str, callable] = {}
         self.timer_job = None
+        self.bar_turn: int | None = None
         self.bat = load_bat()
 
         root.title("Poetry for Neanderthals")
@@ -179,6 +183,7 @@ class App:
         for widget in self.body.winfo_children():
             widget.destroy()
         self.keymap = keys or {}
+        self.bar_turn = None
         self.refresh_scores()
 
     def refresh_scores(self, highlight=True):
@@ -194,13 +199,15 @@ class App:
         right = tk.Frame(self.scorebar, bg=BAR_BG)
         right.pack(side="right")
         half = (len(teams) + 1) // 2
+        # The end-of-turn screen keeps showing the turn that just finished.
+        turn = self.game.turn_no if self.bar_turn is None else self.bar_turn
         for i, team in enumerate(teams):
-            on = highlight and team == self.game.current_team
+            on = highlight and team == self.game.team_for_turn(turn)
             tk.Label(
                 left if i < half else right, text=f"{team}   {scores[team]}", font=font(30, "bold" if on else "normal"),
                 bg=HIGHLIGHT if on else BAR_BG, fg=CARD_FG if on else FG, padx=px(30), pady=px(12),
             ).pack(side="left")
-        round_no = self.game.turn_no // len(teams) + 1
+        round_no = turn // len(teams) + 1
         label(self.scorebar, f"Round {round_no}", 30, FG, BAR_BG, "bold").place(relx=0.5, rely=0.5, anchor="center")
 
     def confirm_end_game(self):
@@ -478,16 +485,18 @@ class App:
 
     def show_summary(self, turn_no: int):
         self.clear({"space": self.show_ready, "return": self.show_ready})
-        team = self.game.team_for_turn(turn_no)
+        self.bar_turn = turn_no
+        self.refresh_scores()
 
-        label(self.body, "Time's up!", 22, MUTED).pack()
-        header = label(self.body, "", 40, HIGHLIGHT, weight="bold")
-        header.pack()
-        label(self.body, "Pressed the wrong button? Fix it below.", 14, MUTED).pack(pady=(0, px(12)))
+        top = tk.Frame(self.body, bg=BG)
+        top.pack(fill="x", pady=(0, px(20)))
+        label(top, "Time's Up!!", 60, HIGHLIGHT, weight="bold").pack()
+        tally = label(top, "", 30, FG, justify="left")
+        tally.place(relx=1.0, rely=0.5, anchor="e")
 
         controls = tk.Frame(self.body, bg=BG)
         controls.pack(side="bottom", fill="x", pady=(px(16), 0))
-        button(controls, f"Next: {self.game.current_team}   (Space)", GREEN, self.show_ready, size=22).pack(
+        button(controls, "Looking Good!", GREEN, self.show_ready, size=22).pack(
             side="left", expand=True, fill="x", padx=(0, px(10))
         )
         button(controls, "End game", BROWN, self.confirm_end_game, size=16).pack(side="right")
@@ -498,34 +507,63 @@ class App:
         table.columnconfigure(0, weight=1)
         table.columnconfigure(1, weight=2)
 
-        def update_header():
-            points = sum(POINTS[r["result"]] for r in self.game.plays(turn_no))
-            header.configure(text=f"{team} scored {points:+d} this turn")
+        def update_tally():
+            plays = [p for p in self.game.plays(turn_no) if p["result"] != "out_of_time"]
+            tally.configure(text=f"Points: {sum(POINTS[p['result']] for p in plays)}\nCards: {len(plays)}")
             self.refresh_scores()
+
+        def style_row(one: tk.Label, three: tk.Label, result: str, row_bg: str):
+            """Solid green behind the word they got; bonks crossed out in red; passes plain."""
+            for word, got_it in ((one, result == "easy"), (three, result == "combo")):
+                if result == "bonk":
+                    word.configure(font=(FONT, 22, "normal", "overstrike"), fg=BONK_RED, bg=row_bg,
+                                   highlightbackground=row_bg, highlightcolor=row_bg)
+                else:
+                    fill = WORD_BOX if got_it else row_bg
+                    word.configure(font=font(22), fg="white" if got_it else FG, bg=fill,
+                                   highlightbackground=fill, highlightcolor=fill)
+
+        # Header ribbon: a dark band behind row 0, with a heading over each column
+        tk.Frame(table, bg=BAR_BG).grid(row=0, column=0, columnspan=3, sticky="nsew")
+        for col, heading in enumerate(["Easy (+1)", "Combo (+3)", "Result:"]):
+            label(table, heading, 22, FG, BAR_BG, "bold").grid(
+                row=0, column=col, sticky="w", padx=(px(10), px(20)) if col == 2 else (px(15), 0), pady=px(10)
+            )
 
         plays = self.game.plays(turn_no)
         if not plays:
-            label(table, "No cards this turn.", 18, MUTED).grid(row=0, column=0, sticky="w")
+            label(table, "No cards this turn.", 22, MUTED).grid(row=1, column=0, sticky="w")
 
         for i, play in enumerate(plays):
-            label(table, play["one_point"], 20, weight="bold").grid(row=i, column=0, sticky="w", pady=px(4))
-            label(table, play["three_point"], 20).grid(row=i, column=1, sticky="w", pady=px(4))
+            row = i + 1
+            row_bg = ROW_STRIPE if i % 2 else BG
+            tk.Frame(table, bg=row_bg).grid(row=row, column=0, columnspan=3, sticky="nsew")
+            one, three = (
+                label(table, text, 22, highlightthickness=px(3), padx=px(12), pady=px(2))
+                for text in (play["one_point"], play["three_point"])
+            )
+            one.grid(row=row, column=0, sticky="w", pady=px(5))
+            three.grid(row=row, column=1, sticky="w", pady=px(5))
+            style_row(one, three, shown_result(play["result"]), row_bg)
+
             options = list(RESULT_LABELS.values())
             var = tk.StringVar(value=RESULT_LABELS[shown_result(play["result"])])
 
-            def changed(choice, play_id=play["id"], timed_out=play["result"] == "out_of_time"):
+            def changed(choice, play_id=play["id"], timed_out=play["result"] == "out_of_time",
+                        one=one, three=three, row_bg=row_bg):
                 new = next(k for k, v in RESULT_LABELS.items() if v == choice)
+                style_row(one, three, new, row_bg)
                 if timed_out and new == "pass":
                     new = "out_of_time"   # the clock ran out and they let it go
                 self.game.change(play_id, new)
-                update_header()
+                update_tally()
 
             menu = tk.OptionMenu(table, var, *options, command=changed)
             menu.configure(font=font(16), width=24, takefocus=0, bg=CARD_BG, highlightthickness=0)
             menu["menu"].configure(font=font(16))
-            menu.grid(row=i, column=2, sticky="e", padx=(px(10), px(20)), pady=px(4))
+            menu.grid(row=row, column=2, sticky="w", padx=(px(10), px(20)), pady=px(5))
 
-        update_header()
+        update_tally()
 
     # --- final scores ------------------------------------------------------------------
 

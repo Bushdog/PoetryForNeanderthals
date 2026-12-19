@@ -25,7 +25,7 @@ into `cards.db`. After that it never goes online.
    | Space       | Pause       |        |
 
    Every choice ends the card and deals the next one. A card is worth 1 *or* 3, never both.
-4. **Time's up:** the computer beeps and shows every card from that turn. Pressed the wrong
+4. **Time's up:** an alarm goes off and the app shows every card from that turn. Pressed the wrong
    button? Fix it there. The card that was on screen at the buzzer is listed last as a Pass; if they
    got it in time, change it. Either way it won't come back this game.
 5. **End game:** shows the winner and every card each team got.
@@ -53,3 +53,5 @@ This only adds new cards; game history is kept.
 - `main.py`: the game window
 - `game_db.py`: SQLite storage for cards, games and every card played
 - `import_words.py`: one-time download of the card list
+- `alarm.wav`: the end-of-turn alarm (replace it with any .wav you like)
+- `bonk-bat.png`: the bat on the opening screen

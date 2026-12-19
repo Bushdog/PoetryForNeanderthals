@@ -7,12 +7,14 @@ Keys during a turn: 1 or Left = easy word (+1), 3 or Right = combo (+3),
 B or Down = bonk (-1), P or Up = pass (0), Space = pause. F11 toggles full screen.
 """
 
+import io
 import math
 import sys
 import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+import wave
 from pathlib import Path
 from tkinter import messagebox
 
@@ -101,8 +103,37 @@ def title(parent, lines: list[str], size: int, line_gap: float = 0.8) -> tk.Canv
     return canvas
 
 
+ALARM_SOUND = Path(__file__).with_name("alarm.wav")   # swap in any .wav you like
+ALARM_LEAD = 0.25   # start the alarm this many seconds before zero, so it lands right at 0:00
+ALARM_SECONDS = 0.7   # how long the alarm lasts; set from alarm.wav by load_alarm()
+_alarm_data: bytes | None = None
+
+
+def load_alarm() -> None:
+    """Read alarm.wav into memory once, so playing it later has no file delay."""
+    global _alarm_data, ALARM_SECONDS
+    try:
+        _alarm_data = ALARM_SOUND.read_bytes()
+        with wave.open(io.BytesIO(_alarm_data)) as w:
+            ALARM_SECONDS = w.getnframes() / w.getframerate()
+    except (OSError, wave.Error, EOFError):
+        _alarm_data = None
+
+
 def buzzer():
-    """Three beeps when time runs out (in the background so the window doesn't freeze)."""
+    """The alarm when time runs out, played in the background so the window never waits.
+    Falls back to three beeps if alarm.wav is missing."""
+    try:
+        import winsound
+        if _alarm_data:
+            # winsound can't play from memory asynchronously, so a background thread plays it.
+            threading.Thread(
+                target=winsound.PlaySound, args=(_alarm_data, winsound.SND_MEMORY), daemon=True
+            ).start()
+            return
+    except Exception:
+        pass
+
     def beep():
         try:
             import winsound
@@ -149,6 +180,7 @@ class App:
         self.timer_job = None
         self.bar_turn: int | None = None
         self.bat = load_bat()
+        load_alarm()
 
         root.title("Poetry for Neanderthals")
         root.configure(bg=BG)
@@ -345,6 +377,7 @@ class App:
         self.card: Card | None = None
         self.remaining = float(self.game.turn_seconds)
         self.paused = False
+        self.alarmed = False
         self.last_tick = time.monotonic()
 
         self.clear({
@@ -403,7 +436,8 @@ class App:
 
         self.update_tally()
         self.next_card()
-        self.tick()
+        if self.card:   # (no card means the deck ran out and the turn already ended)
+            self.tick()
 
     def next_card(self):
         self.card = self.game.draw_card()
@@ -460,6 +494,10 @@ class App:
 
     def tick(self):
         self.run_clock()
+        if not self.alarmed and not self.paused and self.remaining <= ALARM_LEAD:
+            self.alarmed = True
+            self.alarm_started = time.monotonic()
+            buzzer()
         if self.remaining <= 0:
             self.time_up()
             return
@@ -468,18 +506,31 @@ class App:
             text=f"{secs // 60}:{secs % 60:02d}",
             fg=RED if secs <= 10 and not self.paused else (MUTED if self.paused else FG),
         )
-        self.timer_job = self.root.after(100, self.tick)
+        self.timer_job = self.root.after(50, self.tick)
 
     def time_up(self, sound=True):
-        if sound:
-            buzzer()
+        """Stop the turn. With sound, hold the screen at a red 0:00 until the alarm finishes,
+        then show the end-of-turn screen."""
+        if self.timer_job:
+            self.root.after_cancel(self.timer_job)
+            self.timer_job = None
         finished_turn = self.game.turn_no
         if self.card:
             # The card on screen when the clock ran out: saved with its time, and out of the deck.
             self.game.record(self.card, "out_of_time", seconds=self.card_seconds())
-            self.card = None
+            self.card = None   # scoring buttons do nothing from here on
         self.game.end_turn()
-        self.show_summary(finished_turn)
+        if not sound:
+            self.show_summary(finished_turn)
+            return
+        if not self.alarmed:
+            self.alarmed = True
+            self.alarm_started = time.monotonic()
+            buzzer()
+        self.keymap = {}
+        self.timer_label.configure(text="0:00", fg=RED)
+        wait = self.alarm_started + ALARM_SECONDS - time.monotonic()
+        self.timer_job = self.root.after(max(0, int(wait * 1000)) + 100, lambda: self.show_summary(finished_turn))
 
     # --- turn summary (fix mistakes here) ------------------------------------------
 

@@ -12,7 +12,11 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
+from pathlib import Path
 from tkinter import messagebox
+
+from PIL import Image, ImageTk
 
 import game_db
 from game_db import POINTS, Card, Game
@@ -28,6 +32,19 @@ CARD_BG = "#f4ead5"
 CARD_FG = "#2b211b"
 HIGHLIGHT = "#e0a526"
 DECK_COLORS = {"gray": "#8a8f94", "red": "#b5483b"}
+
+BAT_IMAGE = Path(__file__).with_name("bonk-bat.png")
+BAT_ANGLE = 30    # degrees the bat tilts up from horizontal on the opening screen
+
+
+def load_bat() -> Image.Image | None:
+    """The bat, turned to BAT_ANGLE and trimmed to its edges. (The picture itself tilts about 18°.)"""
+    try:
+        bat = Image.open(BAT_IMAGE).convert("RGBA")
+    except OSError:
+        return None
+    bat = bat.rotate(BAT_ANGLE - 18.4, resample=Image.Resampling.BICUBIC, expand=True)
+    return bat.crop(bat.getchannel("A").getbbox())
 
 GREEN, BLUE, RED, GRAY, BROWN = "#3f8f4f", "#2f6fb0", "#c0392b", "#7f8c8d", "#6b5544"
 
@@ -66,6 +83,20 @@ def button(parent, text, color, command, size=20, padx=None, pady=None):
 
 def label(parent, text="", size=18, fg=FG, bg=BG, weight="normal", **kw):
     return tk.Label(parent, text=text, font=font(size, weight), fg=fg, bg=bg, **kw)
+
+
+def title(parent, lines: list[str], size: int, line_gap: float = 0.8) -> tk.Canvas:
+    """Big multi-line text with tighter line spacing than a Label allows.
+    line_gap is the distance between lines as a fraction of the font's normal spacing."""
+    f = tkfont.Font(family=FONT, size=size, weight="bold")
+    step = round(f.metrics("linespace") * line_gap)
+    canvas = tk.Canvas(parent, bg=BG, highlightthickness=0, bd=0)
+    for i, line in enumerate(lines):
+        canvas.create_text(0, i * step, text=line, font=f, fill=FG, anchor="nw")
+    x0, y0, x1, y1 = canvas.bbox("all")
+    canvas.configure(width=x1, height=y1)
+    canvas.font = f   # keep the font alive
+    return canvas
 
 
 def buzzer():
@@ -114,6 +145,7 @@ class App:
         self.game: Game | None = None
         self.keymap: dict[str, callable] = {}
         self.timer_job = None
+        self.bat = load_bat()
 
         root.title("Poetry for Neanderthals")
         root.configure(bg=BG)
@@ -179,13 +211,10 @@ class App:
         self.seconds_var = tk.StringVar(value=str(seconds))
 
         wrap = tk.Frame(self.body, bg=BG)
-        wrap.place(relx=0.5, rely=0.45, anchor="center")
+        wrap.place(relx=0.05, rely=0.5, anchor="w")
 
-        label(wrap, "Poetry for Neanderthals", 40, weight="bold").pack()
-        label(
-            wrap, f"{game_db.card_count(self.conn)} cards  ·  easy word +1  ·  combo +3  ·  bonk −1  ·  pass 0",
-            14, MUTED,
-        ).pack(pady=(0, px(28)))
+        title(wrap, ["Poetry for", "Neanderthals"], 72).pack(anchor="w", pady=(0, px(80)))
+        self.show_bat()
 
         label(wrap, "Teams", 18, weight="bold").pack(anchor="w")
         self.team_rows = tk.Frame(wrap, bg=BG)
@@ -211,6 +240,23 @@ class App:
                 wrap, f"Resume last game:  {summary}", BLUE,
                 lambda: self.resume(unfinished), size=14, pady=px(8),
             ).pack(fill="x", pady=(px(10), 0))
+
+    def show_bat(self):
+        """The bat fills the right half of the opening screen, resized along with the window."""
+        if self.bat is None:
+            return
+        holder = tk.Label(self.body, bg=BG)
+        holder.place(relx=0.46, rely=0, relwidth=0.46, relheight=1)
+
+        def fit(event):
+            if event.width < 10 or event.height < 10:
+                return
+            scale = min(event.width * 0.9 / self.bat.width, event.height * 0.85 / self.bat.height)
+            size = (max(1, round(self.bat.width * scale)), max(1, round(self.bat.height * scale)))
+            holder.image = ImageTk.PhotoImage(self.bat.resize(size, Image.Resampling.LANCZOS))
+            holder.configure(image=holder.image)
+
+        holder.bind("<Configure>", fit)
 
     def render_team_rows(self):
         for widget in self.team_rows.winfo_children():

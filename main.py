@@ -37,7 +37,11 @@ RESULT_LABELS = {
     "bonk": "−1  Bonk",
     "pass": "0  Pass",
 }
-NOT_PLAYED = "Not played (time ran out)"
+
+
+def shown_result(result: str) -> str:
+    """The card the clock ran out on is saved as "out_of_time" but shown as a pass."""
+    return "pass" if result == "out_of_time" else result
 
 
 SCALE = 1.0  # screen pixels per 1/96 inch; set in main() for high-DPI screens
@@ -336,6 +340,7 @@ class App:
             messagebox.showinfo("Out of cards", "Every card has been played this game!")
             self.time_up(sound=False)
             return
+        self.card_started = self.remaining   # turn clock when this card appeared
         self.show_card()
 
     def show_card(self):
@@ -350,7 +355,7 @@ class App:
     def score(self, result: str):
         if self.paused or self.card is None:
             return
-        play_id = self.game.record(self.card, result)
+        play_id = self.game.record(self.card, result, seconds=self.card_seconds())
         self.turn_plays.append([play_id, self.card])
         self.refresh_scores()
         self.update_tally()
@@ -363,9 +368,21 @@ class App:
     def turn_results(self):
         return [r["result"] for r in self.game.plays(self.game.turn_no)]
 
+    def run_clock(self):
+        """Bring the turn clock up to now. Paused time doesn't count."""
+        now = time.monotonic()
+        if not self.paused:
+            self.remaining -= now - self.last_tick
+        self.last_tick = now
+
+    def card_seconds(self) -> float:
+        """How long the current card has been on screen, not counting pauses."""
+        self.run_clock()
+        return self.card_started - max(self.remaining, 0)
+
     def toggle_pause(self):
+        self.run_clock()
         self.paused = not self.paused
-        self.last_tick = time.monotonic()
         if self.paused:
             self.one_label.configure(text="Paused")
             self.three_label.configure(text="Press Space to keep going")
@@ -375,10 +392,7 @@ class App:
             self.pause_button.configure(text="Pause (Space)", bg=BROWN, activebackground=BROWN)
 
     def tick(self):
-        now = time.monotonic()
-        if not self.paused:
-            self.remaining -= now - self.last_tick
-        self.last_tick = now
+        self.run_clock()
         if self.remaining <= 0:
             self.time_up()
             return
@@ -393,14 +407,16 @@ class App:
         if sound:
             buzzer()
         finished_turn = self.game.turn_no
-        leftover = self.card   # the card on screen when time ran out
-        self.card = None
+        if self.card:
+            # The card on screen when the clock ran out: saved with its time, and out of the deck.
+            self.game.record(self.card, "out_of_time", seconds=self.card_seconds())
+            self.card = None
         self.game.end_turn()
-        self.show_summary(finished_turn, leftover)
+        self.show_summary(finished_turn)
 
     # --- turn summary (fix mistakes here) ------------------------------------------
 
-    def show_summary(self, turn_no: int, leftover: Card | None):
+    def show_summary(self, turn_no: int):
         self.clear({"space": self.show_ready, "return": self.show_ready})
         team = self.game.team_for_turn(turn_no)
 
@@ -427,30 +443,21 @@ class App:
             header.configure(text=f"{team} scored {points:+d} this turn")
             self.refresh_scores()
 
-        rows = [(play["id"], play["one_point"], play["three_point"], play["result"], None)
-                for play in self.game.plays(turn_no)]
-        if leftover:
-            rows.append((None, leftover.one_point, leftover.three_point, None, leftover))
-        if not rows:
+        plays = self.game.plays(turn_no)
+        if not plays:
             label(table, "No cards this turn.", 18, MUTED).grid(row=0, column=0, sticky="w")
 
-        for i, (play_id, one, three, result, card) in enumerate(rows):
-            label(table, one, 20, weight="bold").grid(row=i, column=0, sticky="w", pady=px(4))
-            label(table, three, 20).grid(row=i, column=1, sticky="w", pady=px(4))
-            options = list(RESULT_LABELS.values()) + ([NOT_PLAYED] if card else [])
-            var = tk.StringVar(value=RESULT_LABELS[result] if result else NOT_PLAYED)
-            state = {"play_id": play_id}
+        for i, play in enumerate(plays):
+            label(table, play["one_point"], 20, weight="bold").grid(row=i, column=0, sticky="w", pady=px(4))
+            label(table, play["three_point"], 20).grid(row=i, column=1, sticky="w", pady=px(4))
+            options = list(RESULT_LABELS.values())
+            var = tk.StringVar(value=RESULT_LABELS[shown_result(play["result"])])
 
-            def changed(choice, state=state, card=card):
-                new = next((k for k, v in RESULT_LABELS.items() if v == choice), None)
-                if new is None:                       # back to "not played"
-                    if state["play_id"]:
-                        self.game.delete(state["play_id"])
-                        state["play_id"] = None
-                elif state["play_id"]:
-                    self.game.change(state["play_id"], new)
-                else:                                 # scoring the card time ran out on
-                    state["play_id"] = self.game.record(card, new, turn_no=turn_no)
+            def changed(choice, play_id=play["id"], timed_out=play["result"] == "out_of_time"):
+                new = next(k for k, v in RESULT_LABELS.items() if v == choice)
+                if timed_out and new == "pass":
+                    new = "out_of_time"   # the clock ran out and they let it go
+                self.game.change(play_id, new)
                 update_header()
 
             menu = tk.OptionMenu(table, var, *options, command=changed)
@@ -493,7 +500,7 @@ class App:
             for p in mine:
                 pts = POINTS[p["result"]]
                 word = p["three_point"] if p["result"] == "combo" else p["one_point"]
-                note = {"bonk": "  (bonk)", "pass": "  (pass)"}.get(p["result"], "")
+                note = {"bonk": "  (bonk)", "pass": "  (pass)"}.get(shown_result(p["result"]), "")
                 color = {1: FG, 3: "#8fc3f0", -1: "#f08c80", 0: MUTED}[pts]
                 label(column, f"{pts:+d}   {word}{note}", 14, color).pack(anchor="w")
 

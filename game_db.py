@@ -7,8 +7,8 @@ from pathlib import Path
 
 DB_PATH = Path(__file__).with_name("cards.db")
 
-# What each result is worth.
-POINTS = {"easy": 1, "combo": 3, "bonk": -1, "pass": 0}
+# What each result is worth. "out_of_time" is the card on screen when the turn's clock ran out.
+POINTS = {"easy": 1, "combo": 3, "bonk": -1, "pass": 0, "out_of_time": 0}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cards (
@@ -29,16 +29,22 @@ CREATE TABLE IF NOT EXISTS games (
     turn_no      INTEGER NOT NULL DEFAULT 0   -- how many turns are finished
 );
 
+"""
+
+PLAYS_TABLE = """
 CREATE TABLE IF NOT EXISTS plays (
     id        INTEGER PRIMARY KEY,
     game_id   INTEGER NOT NULL REFERENCES games(id),
     turn_no   INTEGER NOT NULL,
     team      TEXT NOT NULL,
     card_id   INTEGER NOT NULL REFERENCES cards(id),
-    result    TEXT NOT NULL CHECK (result IN ('easy', 'combo', 'bonk', 'pass')),
+    result    TEXT NOT NULL CHECK (result IN ('easy', 'combo', 'bonk', 'pass', 'out_of_time')),
+    seconds   REAL,                   -- time spent on the card, not counting pauses
     played_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
+"""
 
+PLAYS_INDEXES = """
 CREATE INDEX IF NOT EXISTS plays_by_game ON plays (game_id);
 CREATE INDEX IF NOT EXISTS plays_by_card ON plays (card_id);
 """
@@ -57,8 +63,30 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(SCHEMA)
+    conn.executescript(SCHEMA + PLAYS_TABLE)
+    _upgrade_plays(conn)
+    conn.executescript(PLAYS_INDEXES)
     return conn
+
+
+def _upgrade_plays(conn: sqlite3.Connection) -> None:
+    """Rebuild a plays table made by an older version (no seconds column, no 'out_of_time'),
+    keeping every row. SQLite can't change a CHECK rule in place, hence the copy."""
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'plays'").fetchone()[0]
+    if "out_of_time" in sql:
+        return
+    old_columns = [row["name"] for row in conn.execute("PRAGMA table_info(plays)")]
+    columns = ", ".join(old_columns)
+    conn.execute("BEGIN")   # all or nothing
+    try:
+        conn.execute("ALTER TABLE plays RENAME TO plays_old")
+        conn.execute(PLAYS_TABLE)
+        conn.execute(f"INSERT INTO plays ({columns}) SELECT {columns} FROM plays_old")
+        conn.execute("DROP TABLE plays_old")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def card_count(conn: sqlite3.Connection) -> int:
@@ -135,13 +163,16 @@ class Game:
         ).fetchone()
         return _card(row) if row else None
 
-    def record(self, card: Card, result: str, team: str | None = None, turn_no: int | None = None) -> int:
+    def record(
+        self, card: Card, result: str, seconds: float | None = None,
+        team: str | None = None, turn_no: int | None = None,
+    ) -> int:
         turn_no = self.turn_no if turn_no is None else turn_no
         team = self.team_for_turn(turn_no) if team is None else team
         with self.conn:
             cur = self.conn.execute(
-                "INSERT INTO plays (game_id, turn_no, team, card_id, result) VALUES (?, ?, ?, ?, ?)",
-                (self.id, turn_no, team, card.id, result),
+                "INSERT INTO plays (game_id, turn_no, team, card_id, result, seconds) VALUES (?, ?, ?, ?, ?, ?)",
+                (self.id, turn_no, team, card.id, result, None if seconds is None else round(seconds, 2)),
             )
         return cur.lastrowid
 
@@ -149,15 +180,11 @@ class Game:
         with self.conn:
             self.conn.execute("UPDATE plays SET result = ? WHERE id = ?", (result, play_id))
 
-    def delete(self, play_id: int) -> None:
-        with self.conn:
-            self.conn.execute("DELETE FROM plays WHERE id = ?", (play_id,))
-
     # --- scores and history ---------------------------------------------------
 
     def plays(self, turn_no: int | None = None) -> list[sqlite3.Row]:
         sql = """
-            SELECT p.id, p.turn_no, p.team, p.result, c.id AS card_id, c.one_point, c.three_point
+            SELECT p.id, p.turn_no, p.team, p.result, p.seconds, c.id AS card_id, c.one_point, c.three_point
             FROM plays p JOIN cards c ON c.id = p.card_id
             WHERE p.game_id = ?
         """

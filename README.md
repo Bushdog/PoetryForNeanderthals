@@ -43,15 +43,29 @@ buzzer is left as a Pass, it's saved behind the scenes as `out_of_time` instead 
 If the GitHub repo gets new cards:
 
 ```powershell
-uv run import_words.py
+uv run update_cards.py
 ```
 
 This only adds new cards; game history is kept.
 
 ## Files
 
-- `main.py`: the game window
-- `game_db.py`: SQLite storage for cards, games and every card played
-- `import_words.py`: one-time download of the card list
-- `alarm.wav`: the end-of-turn alarm (replace it with any .wav you like)
-- `bonk-bat.png`: the bat on the opening screen
+```
+main.py                 starts the game
+update_cards.py         picks up new cards from GitHub
+cards.db                the cards and every game played (made on first run)
+assets/
+  alarm.wav             the end-of-turn alarm (swap in any .wav you like)
+  bonk-bat.png          the bat on the opening screen
+neanderthals/
+  game.py               teams, turns, dealing cards and scoring
+  database.py           the SQLite tables
+  sound.py              plays the alarm
+  card_download.py      fetches the card list from GitHub
+  paths.py              where every file above lives
+  gui/
+    app.py              the window; switches between screens
+    theme.py            colors, fonts and sizes
+    widgets.py          buttons, labels, the score bar, scrolling lists
+    screens/            one file per screen: setup, ready, turn, summary, final
+```

@@ -52,6 +52,10 @@ def load_bat() -> Image.Image | None:
 GREEN, BLUE, RED, GRAY, BROWN = "#3f8f4f", "#2f6fb0", "#c0392b", "#7f8c8d", "#6b5544"
 BONK_RED = "#f0604f"    # brighter red that reads on the dark background
 
+RESULT_COLORS = {"easy": GREEN, "combo": BLUE, "bonk": RED, "pass": GRAY}
+TAG_FG = "#7a6a55"   # the small "1 POINT" / "3 POINTS" labels
+FLASH_MS = 160   # how long the card flashes the pressed button's color
+
 RESULT_LABELS = {
     "easy": "+1  Easy",
     "combo": "+3  Combo",
@@ -378,6 +382,7 @@ class App:
         self.remaining = float(self.game.turn_seconds)
         self.paused = False
         self.alarmed = False
+        self.flash_job = None
         self.last_tick = time.monotonic()
 
         self.clear({
@@ -403,11 +408,13 @@ class App:
         # The card
         self.card_frame = tk.Frame(self.body, bg=CARD_BG)
         self.card_frame.pack(fill="both", expand=True, pady=px(16))
-        label(self.card_frame, "1 POINT", 16, "#7a6a55", CARD_BG, "bold").pack(pady=(px(24), 0))
+        self.one_tag = label(self.card_frame, "1 POINT", 16, TAG_FG, CARD_BG, "bold")
+        self.one_tag.pack(pady=(px(24), 0))
         self.one_label = label(self.card_frame, "", 56, CARD_FG, CARD_BG, "bold")
         self.one_label.pack()
         tk.Frame(self.card_frame, bg="#d8c9a8", height=px(3)).pack(fill="x", padx=px(80), pady=px(18))
-        label(self.card_frame, "3 POINTS", 16, "#7a6a55", CARD_BG, "bold").pack()
+        self.three_tag = label(self.card_frame, "3 POINTS", 16, TAG_FG, CARD_BG, "bold")
+        self.three_tag.pack()
         self.three_label = label(self.card_frame, "", 56, CARD_FG, CARD_BG, "bold")
         self.three_label.pack(pady=(0, px(24)))
         self.card_frame.bind(
@@ -460,7 +467,29 @@ class App:
         self.turn_plays.append([play_id, self.card])
         self.refresh_scores()
         self.update_tally()
+        self.flash(RESULT_COLORS[result])
         self.next_card()
+
+    def flash(self, color: str):
+        """Flash the card in the pressed button's color, so the poet knows the press landed."""
+        texts = {self.one_tag: TAG_FG, self.three_tag: TAG_FG, self.one_label: CARD_FG, self.three_label: CARD_FG}
+        for w in (self.card_frame, *texts):
+            w.configure(bg=color)
+        for w in texts:
+            w.configure(fg="white")
+        if self.flash_job:
+            self.root.after_cancel(self.flash_job)
+
+        def restore():
+            self.flash_job = None
+            try:
+                for w in (self.card_frame, *texts):
+                    w.configure(bg=CARD_BG)
+                for w, fg in texts.items():
+                    w.configure(fg=fg)
+            except tk.TclError:   # the turn ended during the flash
+                pass
+        self.flash_job = self.root.after(FLASH_MS, restore)
 
     def update_tally(self):
         points = sum(POINTS[r] for r in self.turn_results())

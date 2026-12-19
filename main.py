@@ -573,35 +573,42 @@ class App:
         scores = self.game.scores()
         best = max(scores.values())
         winners = [t for t, s in scores.items() if s == best]
-        title = f"{winners[0]} wins!" if len(winners) == 1 else "It's a tie: " + " & ".join(winners) + "!"
+        title = f"WINNER: {winners[0]}" if len(winners) == 1 else "TIE: " + " & ".join(winners)
 
-        label(self.body, title, 48, HIGHLIGHT, weight="bold").pack()
-        label(self.body, "   ·   ".join(f"{t}: {s}" for t, s in scores.items()), 22).pack(pady=(0, px(16)))
+        label(self.body, title, 54, HIGHLIGHT, weight="bold").pack(pady=(0, px(24)))
 
         controls = tk.Frame(self.body, bg=BG)
         controls.pack(side="bottom", fill="x", pady=(px(16), 0))
         button(controls, "New game", GREEN, self.show_setup, size=22).pack(side="left", expand=True, fill="x")
         button(controls, "Quit", BROWN, self.root.destroy, size=16).pack(side="right", padx=(px(10), 0))
 
-        # Every card, by team
+        # Every card, by team: one big column per team
         scroll = ScrollFrame(self.body)
         scroll.pack(fill="both", expand=True)
         plays = self.game.plays()
         for col, team in enumerate(self.game.teams):
             scroll.inner.columnconfigure(col, weight=1, uniform="t")
             column = tk.Frame(scroll.inner, bg=BG)
-            column.grid(row=0, column=col, sticky="nw", padx=px(10))
-            label(column, f"{team}  ({scores[team]})", 20, HIGHLIGHT, weight="bold").pack(anchor="w", pady=(0, px(6)))
+            column.grid(row=0, column=col, sticky="new", padx=px(20))
+            label(column, f"{team}  ({scores[team]})", 34, HIGHLIGHT, weight="bold").pack(anchor="w", pady=(0, px(10)))
             mine = [p for p in plays if p["team"] == team]
             if not mine:
-                label(column, "No cards", 14, MUTED).pack(anchor="w")
-            for p in mine:
-                pts = POINTS[p["result"]]
-                word = p["three_point"] if p["result"] == "combo" else p["one_point"]
-                note = {"bonk": "  (bonk)", "pass": "  (pass)"}.get(shown_result(p["result"]), "")
-                color = {1: FG, 3: "#8fc3f0", -1: "#f08c80", 0: MUTED}[pts]
-                label(column, f"{pts:+d}   {word}{note}", 14, color).pack(anchor="w")
-
+                label(column, "No cards", 22, MUTED).pack(anchor="w")
+            for i, p in enumerate(mine):
+                row_bg = ROW_STRIPE if i % 2 else BG
+                result = shown_result(p["result"])
+                pts = POINTS[result]
+                word = p["three_point"] if result == "combo" else p["one_point"]
+                row = tk.Frame(column, bg=row_bg)
+                row.pack(fill="x")
+                if result == "bonk":
+                    # Crossed out in red instead of saying "(bonk)"
+                    color, word_font = BONK_RED, (FONT, 22, "normal", "overstrike")
+                else:
+                    color, word_font = {1: FG, 3: "#8fc3f0", 0: MUTED}[pts], font(22)
+                    word += "  (pass)" if result == "pass" else ""
+                label(row, f"{pts:+d}", 22, color, row_bg, width=3, anchor="w").pack(side="left", padx=(px(10), 0), pady=px(4))
+                tk.Label(row, text=word, font=word_font, fg=color, bg=row_bg).pack(side="left", padx=(px(12), 0))
 
 def main():
     conn = game_db.connect()

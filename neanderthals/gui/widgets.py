@@ -5,7 +5,7 @@ import tkinter.font as tkfont
 from typing import TYPE_CHECKING, Callable
 
 from neanderthals.game import Game
-from neanderthals.gui.theme import BAR_BG, BG, CARD_FG, FG, FONT_FAMILY, HIGHLIGHT, font, px
+from neanderthals.gui.theme import BAR_BG, BG, CARD_FG, FG, FONT_FAMILY, HIGHLIGHT, font, px, text_size
 
 if TYPE_CHECKING:
     from neanderthals.gui.app import App
@@ -29,7 +29,7 @@ def label(parent, text="", size=18, fg=FG, bg=BG, weight="normal", **options) ->
 
 def big_title(parent, lines: list[str], size: int, line_spacing: float = 0.8) -> tk.Canvas:
     """Bold lines of text packed closer together than a Label allows."""
-    title_font = tkfont.Font(family=FONT_FAMILY, size=size, weight="bold")
+    title_font = tkfont.Font(family=FONT_FAMILY, size=text_size(size), weight="bold")
     line_height = round(title_font.metrics("linespace") * line_spacing)
 
     canvas = tk.Canvas(parent, bg=BG, highlightthickness=0, bd=0)
